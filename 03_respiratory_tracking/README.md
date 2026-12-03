@@ -1,3 +1,8 @@
+# URL APP
+
+Aplikasi web ini dapat dicoba dengan mengunduh file ZIP aplikasi web dan menjalankannya secara lokal. Aplikasi web ini juga dapat dicoba melalui URL berikut :
+https://thetinyknight.github.io/stm-if25-40305-123140192/
+
 # Tugas Minggu 12 - Estimasi Laju Napas dari Kamera
 
 Aplikasi web yang memperkirakan laju napas (napas per menit) dari video kamera, dengan dua model yang bisa dibandingkan. Hanya satu model yang aktif pada satu waktu (tombol **Model A** / **Model B**).
