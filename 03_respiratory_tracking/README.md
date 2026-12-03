@@ -116,12 +116,23 @@ https://youtu.be/cr51Xt95QAc
 
 Pengujian dilakukan oleh mahasiswa dengan cara membandingkan jumlah **napas per menit** hasil perhitungan manual dan hasil perhitungan aplikasi web. Berikut tabel pengujian yang telah dilakukan.
 
+**Dengan preprocessing**
+
 | Metode | Scene | Manual | Model (FFT) |
 |:------:|:-----:|:------:|:-----------:|
 | A | 1 | 13 | 11,5 |
-| A | 2 | 19 | 18,6 |
+| A | 2 | 37 | 36,7 |
 | B | 1 | 12 | 11,4 |
 | B | 2 | 30 | 28,6 |
+
+**Tanpa preprocessing**
+
+| Metode | Scene | Manual | Model (FFT) |
+|:------:|:-----:|:------:|:-----------:|
+| A | 1 | 12 | 10,4 |
+| A | 2 | 38 | 41,4 |
+| B | 1 | 10 | 16,7 |
+| B | 2 | 30 | 8,6 |
 
 ## Keterbatasan
 
@@ -144,7 +155,18 @@ Pengujian dilakukan oleh mahasiswa dengan cara membandingkan jumlah **napas per 
 
 ## Kesimpulan
 
-Kedua model dapat memperkirakan laju napas dengan selisih sekitar 0,4-1,5 napas per menit dari perhitungan manual pada pengujian yang dilakukan. Model A lebih peka terhadap gerakan kecil tetapi bergantung pada wajah frontal dan tekstur pakaian, sedangkan Model B lebih tahan terhadap kondisi pakaian dan pose tetapi lebih rentan terhadap jitter landmark. Karena kedua model memakai pengolahan sinyal yang sama, akurasi keduanya sangat bergantung pada kondisi pengguna yang diam, cahaya yang cukup, dan waktu pengukuran yang cukup lama.
+Rata-rata selisih absolut hasil model terhadap perhitungan manual:
+
+| Metode | Dengan preprocessing | Tanpa preprocessing |
+|:------:|:--------------------:|:-------------------:|
+| A | 0,9 | 2,5 |
+| B | 1,0 | 14,1 |
+
+**Metode terbaik:** Model A (optical flow) dengan preprocessing memberikan hasil terbaik, dengan rata-rata selisih 0,9 napas per menit. Model A sangat akurat pada napas cepat (selisih 0,3), sedangkan Model B sedikit lebih akurat pada napas lambat (selisih 0,6 dibanding 1,5). Selisih keduanya kecil, sehingga Model B tetap layak dipakai, terutama ketika pakaian polos atau wajah tidak menghadap kamera.
+
+**Preprocessing terbaik:** Preprocessing terbukti diperlukan pada kedua model. Tanpa preprocessing, selisih Model A naik sekitar 3 kali lipat (0,9 menjadi 2,5), sedangkan Model B naik sekitar 14 kali lipat (1,0 menjadi 14,1) dan gagal total pada napas cepat (8,6 dari 30). Artinya, preprocessing paling berpengaruh pada Model B: filter visibility, rata-rata y kedua bahu, dan normalisasi dengan jarak bahu sangat penting untuk meredam jitter landmark. Pada Model A, resize, CLAHE, dan blur membuat pelacakan titik lebih stabil, terutama pada napas cepat.
+
+Pengujian ini hanya terdiri dari dua scene per metode, dan preprocessing diuji sebagai satu paket (tidak per langkah), sehingga pengaruh setiap langkah preprocessing secara terpisah belum diketahui. Akurasi kedua model juga tetap bergantung pada kondisi pengguna yang diam, cahaya yang cukup, dan waktu pengukuran yang cukup lama.
 
 
 ## *Note
