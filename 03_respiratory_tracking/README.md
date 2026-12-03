@@ -1,8 +1,3 @@
-# URL APP
-
-Aplikasi web ini dapat dicoba dengan mengunduh file ZIP aplikasi web dan menjalankannya secara lokal. Aplikasi web ini juga dapat dicoba melalui URL berikut :
-https://thetinyknight.github.io/stm-if25-40305-123140192/
-
 # Tugas Minggu 12 - Estimasi Laju Napas dari Kamera
 
 Aplikasi web yang memperkirakan laju napas (napas per menit) dari video kamera, dengan dua model yang bisa dibandingkan. Hanya satu model yang aktif pada satu waktu (tombol **Model A** / **Model B**).
@@ -73,6 +68,11 @@ Posisi vs waktu
    - **FFT**: jendela Hann, zero-padding ke 2048 titik, cari puncak spektrum pada 0,1-0,7 Hz (dengan interpolasi parabola), lalu dikali 60.
    - **Hitung puncak**: puncak gelombang dihitung sebagai satu napas. Puncak harus lebih tinggi dari 0,2x simpangan baku dan berjarak minimal 1/0,7 detik. Laju = jumlah selang antar-puncak / waktu dari puncak pertama sampai terakhir.
 6. **Grafik**: sinyal terfilter 15 detik terakhir digambar real-time di bagian bawah video (`gambarGrafikNapas`).
+
+## URL APP
+
+Aplikasi web ini dapat dicoba dengan mengunduh file ZIP aplikasi web dan menjalankannya secara lokal. Aplikasi web ini juga dapat dicoba melalui URL berikut :
+https://thetinyknight.github.io/stm-if25-40305-123140192/
 
 ## Cara menjalankan secara lokal (dari ZIP repository)
 
