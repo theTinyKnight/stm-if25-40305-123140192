@@ -1,17 +1,21 @@
 // ============================================================
 // signal.js - Pemrosesan sinyal napas
 // ------------------------------------------------------------
-// Masukan : medianDy tiap frame (gerakan vertikal dada, piksel)
+// Tidak ada dependency (tidak meng-import file/library lain).
+//
+// Masukan : modelA -> medianDy tiap frame (perpindahan vertikal dada, piksel)
+//           modelB -> y bahu / jarak bahu (sudah berupa posisi)
 // Keluaran: laju napas (napas per menit) dengan dua cara:
 //   - FFT          : cari frekuensi dominan pada jendela geser 30 detik
 //   - Hitung puncak: hitung puncak gelombang napas (sebagai pembanding)
 //
 // Urutan pemrosesan:
-//   1. Akumulasi  : medianDy dijumlahkan -> posisi dada terhadap waktu
+//   1. Akumulasi  : medianDy dijumlahkan -> posisi dada (modelA saja)
 //   2. Resample   : frame kamera tidak tepat waktu -> sampel rata 10 Hz
 //   3. Detrending : buang kemiringan/drift pelan
 //   4. Band-pass  : lewatkan 0,1 - 0,7 Hz (6 - 42 napas per menit)
 //   5. FFT & puncak: hitung laju napas, diperbarui tiap 1,5 detik
+//   6. Grafik     : sinyal 15 detik terakhir digambar real-time
 // ============================================================
 
 // ---------- Pengaturan ----------
@@ -23,12 +27,16 @@ const F_RENDAH = 0.1;          // batas bawah band-pass (Hz)
 const F_TINGGI = 0.7;          // batas atas band-pass (Hz)
 const NFFT = 2048;             // panjang FFT (zero-padding agar resolusi halus)
 const JEDA_MAKS = 2;           // jika data terputus > ... detik, mulai ulang
+const DURASI_GRAFIK = 15;      // lebar grafik (detik)
+const DURASI_GRAFIK_MIN = 3;   // data minimum sebelum grafik muncul (detik)
 
 // ---------- State ----------
 let waktu = [];                // timestamp tiap sampel (detik)
 let posisi = [];               // posisi tiap sampel (modelA: kumulatif piksel, modelB: y/jarak bahu)
 let akumulasi = 0;             // jumlah medianDy sejauh ini
 let updateTerakhir = -Infinity;
+let jejakGrafik = null;        // sinyal terfilter terakhir untuk grafik (Float64Array)
+let grafikKotor = true;        // true jika ada sampel baru sejak grafik terakhir dihitung
 
 // Mengosongkan semua data (saat pindah model atau kamera ditutup)
 export function resetSinyal() {
@@ -295,14 +303,9 @@ function lajuDariPuncak(x) {
 // ============================================================
 // 6. GRAFIK SINYAL NAPAS 15 DETIK TERAKHIR (real-time)
 // Sinyal 15 detik terakhir diresample, di-detrend, dan di-band-pass
-// seperti pipeline utama, lalu digambar di atas video. Dipanggil
+// seperti pipeline utama, lalu digambar di bawah video. Dipanggil
 // tiap frame; sinyal hanya dihitung ulang jika ada sampel baru.
 // ============================================================
-const DURASI_GRAFIK = 15;      // lebar grafik (detik)
-const DURASI_GRAFIK_MIN = 3;   // data minimum sebelum grafik muncul (detik)
-let jejakGrafik = null;        // sinyal terfilter terakhir (Float64Array)
-let grafikKotor = true;        // true jika ada sampel baru sejak perhitungan terakhir
-
 function hitungJejakGrafik() {
   const n = waktu.length;
   if (n < 2) return null;

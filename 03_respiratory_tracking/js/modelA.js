@@ -8,15 +8,25 @@
 // 3. Pelacakan titik: goodFeaturesToTrack + optical flow LK (OpenCV.js)
 // ============================================================
 
-// ============================================================
-// BAGIAN 1: ROI BAHU (Haar Cascade, OpenCV.js)
-// ============================================================
+// ---------- Dependency ----------
+// OpenCV.js berupa script biasa (bukan ES module), jadi tidak bisa di-import.
+// Script dan file cascade baru diunduh saat muatModel() dipanggil.
 
-// Haar Cascade berjalan di OpenCV.js (dimuat di Bagian 3). File cascade
-// wajah diambil dari repository resmi OpenCV lewat CDN jsDelivr.
+// OpenCV.js versi dikunci di CDN jsDelivr: tanpa redirect (docs.opencv.org/4.x
+// selalu dialihkan dulu), ~30% lebih kecil (2,4 MB vs 3,4 MB terkompresi), dan
+// di-cache browser selama setahun sehingga kunjungan berikutnya instan.
+const OPENCV_URL = 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js';
+
+// File cascade wajah dari repository resmi OpenCV (lewat CDN jsDelivr)
 const CASCADE_URL =
   'https://cdn.jsdelivr.net/gh/opencv/opencv@4.10.0/data/haarcascades/haarcascade_frontalface_default.xml';
 const CASCADE_FILE = 'haarcascade_frontalface_default.xml';
+
+let cv = null; // objek OpenCV, diisi oleh muatOpenCV() (dipakai semua bagian)
+
+// ============================================================
+// BAGIAN 1: ROI BAHU (Haar Cascade, OpenCV.js)
+// ============================================================
 
 const LEBAR_DETEKSI = 320; // frame diperkecil ke lebar ini sebelum deteksi (lebih cepat)
 
@@ -46,7 +56,7 @@ export function muatModel() {
 }
 
 async function buatModel() {
-  await muatOpenCV(); // Haar Cascade adalah bagian dari OpenCV
+  await muatOpenCV(); // Haar Cascade adalah bagian dari OpenCV (lihat Bagian 3)
 
   const resp = await fetch(CASCADE_URL);
   if (!resp.ok) throw new Error('Gagal memuat Haar Cascade (HTTP ' + resp.status + ')');
@@ -364,16 +374,10 @@ export function tampilkanFrame(ctx, frame) {
 // BAGIAN 3: PELACAKAN TITIK DI ROI (OpenCV.js)
 // ============================================================
 
-// Versi dikunci di CDN jsDelivr: tanpa redirect (docs.opencv.org/4.x selalu
-// dialihkan dulu), ~30% lebih kecil (2,4 MB vs 3,4 MB terkompresi), dan
-// di-cache browser selama setahun sehingga kunjungan berikutnya instan.
-const OPENCV_URL = 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js';
-
 const MAKS_TITIK = 100;  // jumlah maksimum titik yang dicari
 const MIN_TITIK = 15;    // ambang: jika titik valid kurang dari ini, deteksi ulang titik
 const TOLERANSI_DY_MIN = 1.0; // batas minimum selisih dy terhadap median (piksel)
 
-let cv = null;           // objek OpenCV (diisi oleh muatOpenCV)
 let gambarSebelumnya = null; // frame grayscale sebelumnya (cv.Mat)
 let titikSebelumnya = null;  // posisi titik di frame sebelumnya (cv.Mat Nx1, 2 kanal)
 let ukuranJendela = null;    // parameter LK (dibuat sekali di lacakTitik)
@@ -538,7 +542,7 @@ function saringDenganMedian(titik) {
 //            atau null jika bahu tidak terdeteksi
 // Mengembalikan { titik, medianDy }:
 //  - titik    : daftar titik VALID { x0, y0, x1, y1 } (koordinat potongan ROI)
-//  - medianDy : median gerakan vertikal semua titik valid (piksel).
+//  - medianDy : median gerakan vertikal semua titik hasil LK (piksel).
 //               Ini calon sinyal napas: dada naik/turun.
 // ------------------------------------------------------------
 export function lacakFrame(frame) {

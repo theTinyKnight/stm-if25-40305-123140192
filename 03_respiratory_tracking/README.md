@@ -9,65 +9,68 @@ Aplikasi web yang memperkirakan laju napas (napas per menit) dari video kamera, 
 
 Setelah sinyal mentah didapat, kedua model memakai pipeline yang sama di `js/signal.js`. Alur utama dan loop ada di `js/app.js`.
 
-## Pipeline Model A (ROI bahu + pelacakan titik)
+**Privasi:** seluruh pemrosesan video berjalan di browser pengguna. Video kamera tidak disimpan dan tidak dikirim ke server mana pun.
 
-```
-Frame kamera
-  -> 1. Deteksi wajah (Haar Cascade, tiap 4 frame)
-  -> 2. ROI bahu (kotak wajah digeser ke bawah dan dilebarkan)
-  -> 3. Praproses ROI (potong -> resize -> grayscale -> CLAHE -> blur)
-  -> 4. Cari titik fitur di ROI (goodFeaturesToTrack)
-  -> 5. Lacak titik (optical flow Lucas-Kanade)
-  -> 6. Saring titik dengan median/MAD
-  -> 7. medianDy per frame
-  -> 8. Pipeline sinyal bersama
-```
+## Rancangan Pipeline
 
-1. **Deteksi wajah**: Haar Cascade `haarcascade_frontalface_default.xml` (OpenCV.js) dijalankan pada frame yang diperkecil ke lebar 320 px dan di-equalize histogramnya. Jika ada lebih dari satu wajah, dipilih yang terbesar. Deteksi dijalankan tiap 4 frame; frame lain memakai hasil terakhir. Jika wajah gagal terdeteksi, ROI terakhir tetap dipakai sampai 5 kali gagal berturut-turut.
-2. **ROI bahu**: kotak wajah digeser ke bawah sejauh 1,2x tinggi wajah (sekitar pangkal leher) dan dilebarkan menjadi 3x lebar wajah agar kedua bahu tertutup, dengan tinggi 1x tinggi wajah (bahu sampai dada atas). ROI dihaluskan dengan exponential moving average (70% lama + 30% baru) dan dibatasi agar tidak keluar frame.
-3. **Praproses ROI**: hanya area ROI yang dipotong dari frame, lalu diperbesar/diperkecil ke lebar 320 px, diubah ke grayscale, diratakan kontrasnya dengan CLAHE (clipLimit 2, 8x8 tile), dan diberi blur Gaussian 3x3 ringan. Kotak potongan dikunci agar tidak ikut bergeser tiap deteksi (pergeseran kotak akan terbaca sebagai gerakan palsu). Kotak baru dipakai jika ROI bergeser lebih dari 15% atau lebarnya berubah lebih dari 20%; pelacakan titik lalu dimulai ulang.
-4. **Cari titik**: `goodFeaturesToTrack` pada seluruh potongan ROI, maksimal 100 titik.
-5. **Lacak titik**: `calcOpticalFlowPyrLK` (jendela 15x15, 3 tingkat piramida) melacak titik dari frame sebelumnya ke frame sekarang.
-6. **Saring titik**: delta y tiap titik dibandingkan dengan median semua titik. Titik yang selisihnya lebih dari 3x MAD (minimal 1 px) dianggap salah lacak dan dibuang. Jika titik valid kurang dari 15, titik dicari ulang di ROI.
-7. **Sinyal mentah**: median delta y titik valid (`medianDy`) adalah perpindahan dada antar-frame. Nilainya dijumlahkan terus-menerus (akumulasi) menjadi posisi dada terhadap waktu. Jika bahu hilang, pelacakan dan akumulasi dimulai ulang.
-8. Lanjut ke **pipeline sinyal bersama** di bawah.
+### Pipeline Model A (ROI bahu + pelacakan titik)
 
-## Pipeline Model B (posisi bahu)
+![Gambar 1 - Pipeline Model A](img/Model%20A.png)
 
-```
-Frame kamera
-  -> 1. Deteksi bahu (MediaPipe Pose, tiap 4 frame)
-  -> 2. Filter visibility
-  -> 3. Rata-rata y bahu
-  -> 4. Normalisasi jarak bahu
-  -> 5. Pipeline sinyal bersama
-```
+1. **Deteksi wajah**: Deteksi wajah menggunakan `Haar Cascade` yang dijalankan setiap 4 frame. Haar Cascade dipilih karena ringan digunakan. Sehingga model dapat berjalan di browser dengan lancar.
+2. **ROI bahu**: Setelah wajah terdeteksi, ROI digeser ke bawah sejauh 1,2x tinggi wajah (sekitar pangkal leher) dan lebarnya diubah menjadi 3x lebar wajah dengan pusat tetap di tengah wajah. Hal tersebut dilakukan agar ROI berpindah dari wajah ke daerah bahu hingga dada.
+3. **Praproses ROI**: ROI dipindahkan ke kanvas tersembunyi dengan ukuran lebar 320px serta dibuat menjadi grayscale agar proses berikutnya menjadi lebih cepat. Kemudian, kanvas tersembunyi tersebut disesuaikan dengan `CLAHE` dan `Gaussian blur` agar nantinya ketika terjadi perubahan intensitas cahaya, titik tidak mudah hilang. 
+4. **Cari titik**: Model A mencari titik menggunakan fungsi `goodFeaturesToTrack` pada seluruh potongan ROI dengan maksimal 100 titik. Jumlah maksimal tersebut digunakan agar model dapat menangkap sinyal napas dengan lebih akurat.
+5. **Lacak titik**: Model akan melacak titik dari frame sebelumnya ke frame sekarang menggunakan `calcOpticalFlowPyrLK`. Penggunakan `calcOpticalFlowPyrLK` didasari oleh kecilnya gerakan dada saat bernapas. Sehingga gerakan dada yang kurang dari 1 piksel per frame tersebut tetap dapat terbaca oleh model.
+6. **Saring titik**: Penyaringan titik pada model A menggunakan Median Absolute Deviation (MAD). Penyaringan dilakukan agar titik yang salah lacak tidak dibawa ke frame berikutnya.
+7. **Sinyal mentah**: Setelah itu semua, model mendapatkan nilai titik dan median delta y per frame.
+8. Lanjut ke **pengolahan sinyal** di bawah.
 
-1. **Deteksi bahu**: Pose Landmarker milik Model B sendiri (mandiri dari Model A), dijalankan tiap 4 frame. Tiap deteksi menjadi satu sampel.
-2. **Filter visibility**: jika visibility salah satu bahu di bawah 0,5, atau tidak ada orang, frame dibuang (tidak jadi sampel).
-3. **Rata-rata y**: y bahu kiri dan kanan (dalam piksel) dirata-ratakan.
-4. **Normalisasi**: y rata-rata dibagi jarak bahu `|x11 - x12|` agar sinyal tidak bergantung pada jarak orang ke kamera. Jarak bahu yang hampir nol (badan menyamping) dibuang. Hasilnya sudah berupa posisi, jadi tidak diakumulasi.
-5. Lanjut ke **pipeline sinyal bersama** di bawah.
+### Pipeline Model B (posisi bahu)
 
-## Pipeline sinyal bersama (`js/signal.js`)
+![Gambar 2 - Pipeline Model B](img/Model%20B.png)
 
-```
-Posisi vs waktu
-  -> Resample 10 Hz
-  -> Detrending
-  -> Band-pass 0,1-0,7 Hz
-  -> FFT  /  Hitung puncak
-  -> Napas per menit
-```
+1. **Deteksi bahu**: Model B mendeteksi bahu (titik 11 untuk bahu kiri dan titik 12 untuk bahu kanan) menggunakan `Pose Landmarker` yang dijalankan setiap 4 frame. `Pose Landmarker` yang digunakan adalah varian lite sehingga dapat berjalan di peramban dengan lancar. 
+2. **Filter visibility**: Model membuang frame jika terdapat visibility keyakinan terlihat salah satu bahu di bawah 0,5. Hal tersebut dilakukan agar tidak ada lonjakan sinyal palsu yang merusak laju napas.
+3. **Rata-rata y**: Nilai y bahu kiri dan kanan dirata-ratakan agar mengurangi noise dan model B dapat mengetahui gerakan yang bukan gerakan bernapas.
+4. **Normalisasi**: Model B akan menormalisasi nilai (nilai = y_rata-rata / jarak_antar_bahu) agar sinyal tidak bergantung pada jarak orang ke kamera. 
+5. Lanjut ke **pengolahan sinyal** di bawah.
 
-1. **Jendela geser**: data disimpan maksimal 30 detik. Perhitungan baru mulai setelah ada data 15 detik, lalu diperbarui tiap 1,5 detik. Jika data terputus lebih dari 2 detik, data dikosongkan.
-2. **Resample**: timestamp frame tidak rata, jadi sinyal diinterpolasi linear ke sampel rata 10 Hz.
-3. **Detrending**: garis lurus (kuadrat terkecil) dikurangkan untuk membuang drift pelan.
-4. **Band-pass 0,1-0,7 Hz** (6-42 napas/menit): dua filter biquad orde 2 (high-pass lalu low-pass), disaring maju-mundur (filtfilt) agar fasa tidak bergeser.
+### Pengolahan Sinyal (FFT dan puncak)
+
+![Gambar 3 - Pengolahan Sinyal](img/Pengolahan%20Sinyal.png)
+
+1. **Jendela grafik napas**: Aplikasi web ini juga menampilkan grafik sinyal napas selama 15 detik terakhir, sedangkan laju napas dihitung dari data 30 detik terakhir.
+2. **Resample**: Jarak antar-sampel asli tidak rata. Oleh karena itu, dibuat titik sampel baru setiap 0,1 detik yang membuat terdapat 10 titik sampel dalam 1 detik (10 Hz).
+3. **Detrending**: Menyesuaikan sinyal dengan metode regresi linier akan membuang kemiringan pelan (kemiringan yang terjadi akibat tubuh pengguna bergerak sedikit) yang dapat menyebabkan ketidakakuratan dalam perhitungan sinyal.
+4. **Band-pass 0,1-0,7 Hz**: `Band-pass` digunakan untuk menyaring frekuensi tempat napas berada dan membuang sisanya. `Band-pass` dilakukan agar laju napas per menit tidak melompat-lompat nilainya. 
 5. **Dua cara menghitung laju napas**:
-   - **FFT**: jendela Hann, zero-padding ke 2048 titik, cari puncak spektrum pada 0,1-0,7 Hz (dengan interpolasi parabola), lalu dikali 60.
-   - **Hitung puncak**: puncak gelombang dihitung sebagai satu napas. Puncak harus lebih tinggi dari 0,2x simpangan baku dan berjarak minimal 1/0,7 detik. Laju = jumlah selang antar-puncak / waktu dari puncak pertama sampai terakhir.
-6. **Grafik**: sinyal terfilter 15 detik terakhir digambar real-time di bagian bawah video (`gambarGrafikNapas`).
+   - **FFT**: Ujung sinyal akan disesuaikan dengan menggunakan jendela Hann. Setelah itu, dilakukan zero-padding ke 2048 titik, lalu mencari puncak spektrum pada 0,1-0,7 Hz dengan interpolasi parabola, dan dikali 60.
+   - **Hitung puncak**: Puncak gelombang dihitung sebagai satu napas. Puncak harus lebih tinggi dari 0,2x simpangan baku dan berjarak minimal 1/0,7 detik. Laju napas per menit didapatkan dari membagi jumlah selang antar-puncak dengan waktu dari puncak pertama sampai terakhir.
+6. **Napas per Menit**: Setelah itu, didapatkan laju napas per menit yang dihitung menggunakan FFT dan hitung puncak.
+
+## Parameter Penting
+
+| Bagian | Parameter | Nilai |
+|--------|-----------|-------|
+| Umum | Interval deteksi (wajah / bahu) | tiap 4 frame |
+| Model A | Ukuran ROI bahu (relatif terhadap wajah) | lebar 3x, turun 1,2x, tinggi 1x |
+| Model A | Toleransi wajah gagal terdeteksi | 5 kali berturut-turut |
+| Model A | Lebar ROI setelah resize | 320 px |
+| Model A | CLAHE | clipLimit 2.0, grid 8x8 |
+| Model A | `goodFeaturesToTrack` | maks. 100 titik, kualitas 0,01, jarak min. 5 px |
+| Model A | Ambang deteksi ulang titik | < 15 titik valid |
+| Model A | `calcOpticalFlowPyrLK` | jendela 15x15, 3 tingkat piramida |
+| Model A | Batas saring titik | \|dy - median\| > max(1 px, 3x MAD) |
+| Model B | Model pose | `pose_landmarker_lite` (CPU, 1 orang) |
+| Model B | Visibility minimum bahu | 0,5 |
+| Sinyal | Frekuensi resample | 10 Hz |
+| Sinyal | Jendela analisis / data minimum | 30 detik / 15 detik |
+| Sinyal | Interval pembaruan hasil | 1,5 detik |
+| Sinyal | Band-pass | 0,1-0,7 Hz (6-42 napas per menit) |
+| Sinyal | Panjang FFT | 2048 titik (zero-padding) |
+| Sinyal | Syarat puncak | > 0,2x simpangan baku, jarak min. 1,4 detik |
+| Sinyal | Batas data terputus (reset) | 2 detik |
 
 ## URL APP
 
@@ -104,6 +107,11 @@ https://thetinyknight.github.io/stm-if25-40305-123140192/
 - Kedua bahu dan dada atas harus terlihat utuh di dalam bingkai, dengan cahaya cukup.
 - Tekan **Q** untuk menutup kamera.
 
+## Video Demo
+
+Video demo aplikasi web dapat dilihat melalui link berikut :
+https://youtu.be/cr51Xt95QAc
+
 ## Tabel Pengujian
 
 Pengujian dilakukan oleh mahasiswa dengan cara membandingkan jumlah **napas per menit** hasil perhitungan manual dan hasil perhitungan aplikasi web. Berikut tabel pengujian yang telah dilakukan.
@@ -115,12 +123,28 @@ Pengujian dilakukan oleh mahasiswa dengan cara membandingkan jumlah **napas per 
 | B | 1 | 12 | 11,4 |
 | B | 2 | 30 | 28,6 |
 
-## Kesimpulan
-
-
-
 ## Keterbatasan
 
+**Model A**
+- Haar Cascade hanya mendeteksi wajah frontal. Wajah menoleh, menunduk, atau tertutup dapat membuat ROI hilang.
+- Letak ROI bahu ditebak dengan rasio tetap terhadap wajah, sehingga bisa meleset pada postur atau sudut kamera yang berbeda.
+- Optical flow membutuhkan tekstur. Pada baju polos atau cahaya redup, titik yang ditemukan sedikit dan sinyal menjadi lemah.
+- Sinyal berasal dari akumulasi perpindahan, sehingga bias kecil dapat menumpuk menjadi drift.
+
+**Model B**
+- Hanya memakai 2 titik (bahu kiri dan kanan), sehingga jitter landmark mudah tercampur dengan gerakan napas yang hanya beberapa piksel.
+- Frame dibuang jika visibility bahu rendah, sehingga jumlah sampel berkurang (dan sinyal di-reset jika terputus lebih dari 2 detik).
+- Deteksi tiap 4 frame menghasilkan sampel sekitar 7,5 per detik, lebih sedikit dibanding Model A.
+
+**Pengolahan sinyal**
+- Hasil pertama baru muncul setelah 15 detik, dan resolusi frekuensi terbatas oleh panjang jendela (sekitar 2 napas per menit pada jendela 30 detik).
+- FFT selalu menghasilkan angka meskipun tidak ada napas yang jelas, karena puncak noise terbesar tetap terpilih.
+- Napas di luar rentang 6-42 napas per menit tidak dapat diukur karena dibuang oleh band-pass.
+- Gerakan tubuh seperti berbicara atau menggeser badan pada frekuensi napas tidak dapat dipisahkan dari sinyal napas.
+
+## Kesimpulan
+
+Kedua model dapat memperkirakan laju napas dengan selisih sekitar 0,4-1,5 napas per menit dari perhitungan manual pada pengujian yang dilakukan. Model A lebih peka terhadap gerakan kecil tetapi bergantung pada wajah frontal dan tekstur pakaian, sedangkan Model B lebih tahan terhadap kondisi pakaian dan pose tetapi lebih rentan terhadap jitter landmark. Karena kedua model memakai pengolahan sinyal yang sama, akurasi keduanya sangat bergantung pada kondisi pengguna yang diam, cahaya yang cukup, dan waktu pengukuran yang cukup lama.
 
 
 ## *Note

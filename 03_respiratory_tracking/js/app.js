@@ -295,7 +295,6 @@ function loopDeteksi() {
 function sesuaikanLebarGrafik() {
   if (video.clientWidth) grafik.style.width = video.clientWidth + 'px';
 }
-window.addEventListener('resize', sesuaikanLebarGrafik);
 
 function mulaiLoop() {
   // Samakan resolusi canvas dengan resolusi asli video
@@ -310,7 +309,7 @@ function mulaiLoop() {
 }
 
 // ============================================================
-// 6. KONTROL (tombol & keyboard)
+// 6. KONTROL (tombol, keyboard, ukuran jendela)
 // ============================================================
 btnMulai.addEventListener('click', mulaiKamera);
 btnModelA.addEventListener('click', () => pilihModel('A'));
@@ -319,3 +318,5 @@ btnModelB.addEventListener('click', () => pilihModel('B'));
 document.addEventListener('keydown', (e) => {
   if (e.key === 'q' || e.key === 'Q') hentikanKamera();
 });
+
+window.addEventListener('resize', sesuaikanLebarGrafik);

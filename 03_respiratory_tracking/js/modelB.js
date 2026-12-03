@@ -20,10 +20,12 @@ import {
   PoseLandmarker,
 } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
 
+// Runtime WASM dan file model, diunduh saat muatModelB() dipanggil
 const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
 const MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
 
+// ---------- Pengaturan & state ----------
 // Indeks landmark MediaPipe Pose
 const BAHU_KIRI = 11;
 const BAHU_KANAN = 12;
@@ -68,9 +70,11 @@ async function buatModel() {
 export function deteksiBahuB(video) {
   if (!poseLandmarker || video.readyState < 2) return null;
 
+  // 1. Pose Landmarker mencari landmark tubuh
   const hasil = poseLandmarker.detectForVideo(video, performance.now());
   if (!hasil.landmarks.length) return null;
 
+  // 2. Ambil bahu kiri (11) dan bahu kanan (12)
   const lmKiri = hasil.landmarks[0][BAHU_KIRI];
   const lmKanan = hasil.landmarks[0][BAHU_KANAN];
 
@@ -86,13 +90,14 @@ export function deteksiBahuB(video) {
   const kiri = { x: lmKiri.x * W, y: lmKiri.y * H };
   const kanan = { x: lmKanan.x * W, y: lmKanan.y * H };
 
-  // 5. Jarak bahu = |x11 - x12|
+  // Jarak bahu |x11 - x12| dicek dulu sebagai pembagi di langkah 5
   const jarak = Math.abs(kiri.x - kanan.x);
   if (jarak < JARAK_MIN) return null; // bahu menumpuk (badan menyamping)
 
   // 4. Rata-rata y bahu kiri dan kanan
   const yRata = (kiri.y + kanan.y) / 2;
 
+  // 5. Normalisasi dengan jarak bahu
   return { nilai: yRata / jarak, kiri, kanan };
 }
 
