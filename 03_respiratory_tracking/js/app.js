@@ -11,9 +11,9 @@
 
 // ---------- Dependency ----------
 import {
-  muatModel, deteksiROIBahu, gambarROI,   // ROI bahu
+  muatModel, deteksiROIBahu, gambarROI,   // ROI bahu (Haar Cascade, memuat OpenCV juga)
   praproses, tampilkanFrame,              // praproses
-  muatOpenCV, lacakFrame, gambarTitik, resetTracking, // pelacakan titik
+  lacakFrame, gambarTitik, resetTracking, // pelacakan titik
 } from './modelA.js';
 import { muatModelB, deteksiBahuB, gambarBahuB, tambahGarisB, resetGarisB } from './modelB.js';
 import { tambahSampel, tambahPosisi, resetSinyal, gambarGrafikNapas } from './signal.js'; // pemrosesan sinyal napas
@@ -34,16 +34,15 @@ const ctxPreview = pratinjau.getContext('2d');
 
 const TEKS_AWAL = 'Data belum cukup...';
 
-// Deteksi bahu (MediaPipe, ~15 ms) adalah tahap terberat, sedangkan posisi
-// bahu berubah pelan. Jadi model hanya dijalankan tiap N frame kamera
+// Deteksi bahu (Haar Cascade di Model A, MediaPipe di Model B) adalah tahap
+// terberat, sedangkan posisi bahu berubah pelan. Jadi model hanya dijalankan tiap N frame kamera
 // (30 fps / 4 = ~7,5 kali per detik); frame lain memakai hasil terakhir.
 const INTERVAL_DETEKSI_BAHU = 4;
 // Pratinjau praproses (Model A) cukup diperbarui tiap N frame
 const INTERVAL_PRATINJAU = 3;
 
 let modelAktif = null;   // null (belum dipilih), 'A', atau 'B'
-let modelASiap = false;  // model bahu milik modelA sudah dimuat
-let opencvSiap = false;  // OpenCV sudah dimuat
+let modelASiap = false;  // OpenCV + Haar Cascade milik modelA sudah dimuat
 let modelBSiap = false;  // model bahu milik modelB sudah dimuat
 let galatDilaporkan = false; // agar error loop tidak dicetak berulang
 let streamKamera = null; // stream dari kamera yang sedang aktif
@@ -62,8 +61,7 @@ function tampilkanGagal(err) {
 function perbaruiStatus() {
   if (!streamKamera) return;
   if (!modelAktif) infoNapas.textContent = 'Pilih Model A atau Model B';
-  else if (modelAktif === 'A' && !modelASiap) infoNapas.textContent = 'Memuat Model A...';
-  else if (modelAktif === 'A' && !opencvSiap) infoNapas.textContent = 'Memuat OpenCV...';
+  else if (modelAktif === 'A' && !modelASiap) infoNapas.textContent = 'Memuat Model A (OpenCV + Haar Cascade)...';
   else if (modelAktif === 'B' && !modelBSiap) infoNapas.textContent = 'Memuat Model B...';
   else infoNapas.textContent = TEKS_AWAL;
 }
@@ -179,9 +177,6 @@ async function pilihModel(model) {
     if (model === 'A') {
       await muatModel();
       modelASiap = true;
-      perbaruiStatus();
-      await muatOpenCV();
-      opencvSiap = true;
     } else {
       await muatModelB();
       modelBSiap = true;
@@ -198,30 +193,29 @@ async function pilihModel(model) {
 function prosesModelA() {
   if (!modelASiap) return;
 
-  // ROI bahu: model dijalankan tiap INTERVAL_DETEKSI_BAHU frame saja
+  // ROI bahu (Haar Cascade): dijalankan tiap INTERVAL_DETEKSI_BAHU frame saja
   if (nomorFrame % INTERVAL_DETEKSI_BAHU === 1) roi = deteksiROIBahu(video);
-  gambarROI(ctxOverlay, roi);
 
-  // Tahap berikutnya butuh OpenCV; selama belum siap, ROI tetap tampil
-  if (!opencvSiap) return;
+  // Bahu tidak terdeteksi: hapus kotak, mulai ulang pelacakan, tanpa sampel
+  if (!roi) {
+    gambarROI(ctxOverlay, null);
+    lacakFrame(null);
+    gambarGrafikNapas(ctxGrafik);
+    return;
+  }
 
-  // Praproses (resize 320px -> grayscale -> CLAHE -> blur)
-  const frame = praproses(video);
+  // ROI bahu -> praproses (potong ROI -> resize 320px -> grayscale -> CLAHE -> blur)
+  const frame = praproses(video, roi);
   if (nomorFrame % INTERVAL_PRATINJAU === 0) tampilkanFrame(ctxPreview, frame);
+  gambarROI(ctxOverlay, frame.roi); // kotak yang benar-benar dipraproses
 
-  // ROI diubah ke skala frame 320px, lalu titik di dalamnya dilacak
-  const roiKecil = roi && {
-    x: roi.x * frame.skala,
-    y: roi.y * frame.skala,
-    w: roi.w * frame.skala,
-    h: roi.h * frame.skala,
-  };
-  const { titik, medianDy } = lacakFrame(frame, roiKecil);
-  gambarTitik(ctxOverlay, titik, frame.skala);
+  // Titik di dalam potongan ROI dilacak
+  const { titik, medianDy } = lacakFrame(frame);
+  gambarTitik(ctxOverlay, titik, frame);
 
-  // Sinyal napas: hanya saat ROI ada. medianDy berupa perpindahan,
-  // jadi dijumlahkan menjadi posisi di signal.js (tambahSampel).
-  if (roi) tampilkanHasil(tambahSampel(performance.now() / 1000, medianDy));
+  // Sinyal napas. medianDy berupa perpindahan, jadi dijumlahkan
+  // menjadi posisi di signal.js (tambahSampel).
+  tampilkanHasil(tambahSampel(performance.now() / 1000, medianDy));
   gambarGrafikNapas(ctxGrafik); // grafik napas 15 detik terakhir (di bawah video)
 }
 

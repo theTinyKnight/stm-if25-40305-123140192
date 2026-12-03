@@ -13,9 +13,9 @@ Setelah sinyal mentah didapat, kedua model memakai pipeline yang sama di `js/sig
 
 ```
 Frame kamera
-  -> 1. Deteksi bahu (MediaPipe Pose, tiap 4 frame)
-  -> 2. ROI bahu
-  -> 3. Praproses (resize -> grayscale -> CLAHE -> blur)
+  -> 1. Deteksi wajah (Haar Cascade, tiap 4 frame)
+  -> 2. ROI bahu (kotak wajah digeser ke bawah dan dilebarkan)
+  -> 3. Praproses ROI (potong -> resize -> grayscale -> CLAHE -> blur)
   -> 4. Cari titik fitur di ROI (goodFeaturesToTrack)
   -> 5. Lacak titik (optical flow Lucas-Kanade)
   -> 6. Saring titik dengan median/MAD
@@ -23,10 +23,10 @@ Frame kamera
   -> 8. Pipeline sinyal bersama
 ```
 
-1. **Deteksi bahu**: MediaPipe Pose Landmarker (mode video, CPU) mencari bahu kiri (landmark 11) dan kanan (12). Model dijalankan tiap 4 frame; frame lain memakai hasil terakhir.
-2. **ROI bahu**: kotak selebar 1,2x jarak bahu dan setinggi 0,6x jarak bahu, mulai sedikit di atas garis bahu sampai dada atas. ROI dihaluskan dengan exponential moving average (70% lama + 30% baru) dan dibatasi agar tidak keluar frame.
-3. **Praproses**: frame diperkecil ke lebar 320 px, diubah ke grayscale, diratakan kontrasnya dengan CLAHE (clipLimit 2, 8x8 tile), lalu diberi blur Gaussian 3x3 ringan.
-4. **Cari titik**: `goodFeaturesToTrack` hanya di dalam ROI (memakai mask), maksimal 100 titik.
+1. **Deteksi wajah**: Haar Cascade `haarcascade_frontalface_default.xml` (OpenCV.js) dijalankan pada frame yang diperkecil ke lebar 320 px dan di-equalize histogramnya. Jika ada lebih dari satu wajah, dipilih yang terbesar. Deteksi dijalankan tiap 4 frame; frame lain memakai hasil terakhir. Jika wajah gagal terdeteksi, ROI terakhir tetap dipakai sampai 5 kali gagal berturut-turut.
+2. **ROI bahu**: kotak wajah digeser ke bawah sejauh 1,2x tinggi wajah (sekitar pangkal leher) dan dilebarkan menjadi 3x lebar wajah agar kedua bahu tertutup, dengan tinggi 1x tinggi wajah (bahu sampai dada atas). ROI dihaluskan dengan exponential moving average (70% lama + 30% baru) dan dibatasi agar tidak keluar frame.
+3. **Praproses ROI**: hanya area ROI yang dipotong dari frame, lalu diperbesar/diperkecil ke lebar 320 px, diubah ke grayscale, diratakan kontrasnya dengan CLAHE (clipLimit 2, 8x8 tile), dan diberi blur Gaussian 3x3 ringan. Kotak potongan dikunci agar tidak ikut bergeser tiap deteksi (pergeseran kotak akan terbaca sebagai gerakan palsu). Kotak baru dipakai jika ROI bergeser lebih dari 15% atau lebarnya berubah lebih dari 20%; pelacakan titik lalu dimulai ulang.
+4. **Cari titik**: `goodFeaturesToTrack` pada seluruh potongan ROI, maksimal 100 titik.
 5. **Lacak titik**: `calcOpticalFlowPyrLK` (jendela 15x15, 3 tingkat piramida) melacak titik dari frame sebelumnya ke frame sekarang.
 6. **Saring titik**: delta y tiap titik dibandingkan dengan median semua titik. Titik yang selisihnya lebih dari 3x MAD (minimal 1 px) dianggap salah lacak dan dibuang. Jika titik valid kurang dari 15, titik dicari ulang di ROI.
 7. **Sinyal mentah**: median delta y titik valid (`medianDy`) adalah perpindahan dada antar-frame. Nilainya dijumlahkan terus-menerus (akumulasi) menjadi posisi dada terhadap waktu. Jika bahu hilang, pelacakan dan akumulasi dimulai ulang.
@@ -103,3 +103,26 @@ https://thetinyknight.github.io/stm-if25-40305-123140192/
 - Jarak sekitar 0,5-1 m, kamera sejajar dada.
 - Kedua bahu dan dada atas harus terlihat utuh di dalam bingkai, dengan cahaya cukup.
 - Tekan **Q** untuk menutup kamera.
+
+## Tabel Pengujian
+
+Pengujian dilakukan oleh mahasiswa dengan cara membandingkan jumlah **napas per menit** hasil perhitungan manual dan hasil perhitungan aplikasi web. Berikut tabel pengujian yang telah dilakukan.
+
+| Metode | Scene | Manual | Model (FFT) |
+|:------:|:-----:|:------:|:-----------:|
+| A | 1 | 13 | 11,5 |
+| A | 2 | 19 | 18,6 |
+| B | 1 | 12 | 11,4 |
+| B | 2 | 30 | 28,6 |
+
+## Kesimpulan
+
+
+
+## Keterbatasan
+
+
+
+## *Note
+
+Kode aplikasi web di folder ini ditulis oleh Claude (asisten AI dari Anthropic). Mahasiswa hanya merancang pipeline dari model-model yang digunakan (Model A, Model B, dan pengolahan sinyal).

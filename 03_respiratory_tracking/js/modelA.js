@@ -2,27 +2,37 @@
 // modelA.js - Seluruh pipeline pengolahan video
 // ------------------------------------------------------------
 // Isi file ini, berurutan:
-// 1. ROI bahu       : MediaPipe Pose mencari bahu, lalu dibuat kotak ROI
-// 2. Praproses      : resize 320px -> grayscale -> CLAHE -> blur ringan
+// 1. ROI bahu       : Haar Cascade mencari wajah, kotaknya digeser ke
+//                     bawah dan dilebarkan sampai menutupi bahu
+// 2. Praproses      : potong ROI -> resize 320px -> grayscale -> CLAHE -> blur
 // 3. Pelacakan titik: goodFeaturesToTrack + optical flow LK (OpenCV.js)
 // ============================================================
 
-// --- Dependency (di-import paling atas) ---
-import {
-  FilesetResolver,
-  PoseLandmarker,
-} from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
+// ============================================================
+// BAGIAN 1: ROI BAHU (Haar Cascade, OpenCV.js)
+// ============================================================
 
-const MEDIAPIPE_WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
-const MODEL_POSE_URL =
-  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
+// Haar Cascade berjalan di OpenCV.js (dimuat di Bagian 3). File cascade
+// wajah diambil dari repository resmi OpenCV lewat CDN jsDelivr.
+const CASCADE_URL =
+  'https://cdn.jsdelivr.net/gh/opencv/opencv@4.10.0/data/haarcascades/haarcascade_frontalface_default.xml';
+const CASCADE_FILE = 'haarcascade_frontalface_default.xml';
 
-// Indeks landmark MediaPipe Pose
-const BAHU_KIRI = 11;
-const BAHU_KANAN = 12;
+const LEBAR_DETEKSI = 320; // frame diperkecil ke lebar ini sebelum deteksi (lebih cepat)
 
-let poseLandmarker = null; // objek model, diisi oleh muatModel()
-let roiTerakhir = null;    // ROI frame sebelumnya (untuk penghalusan)
+// Ukuran ROI relatif terhadap kotak wajah hasil Haar Cascade
+const ROI_LEBAR = 3.0;  // ROI selebar 3x lebar wajah agar kedua bahu tertutup
+const ROI_TURUN = 1.2;  // tepi atas ROI digeser 1,2x tinggi wajah ke bawah (sekitar pangkal leher)
+const ROI_TINGGI = 1.0; // tinggi ROI = 1x tinggi wajah (bahu sampai dada atas)
+const MAKS_GAGAL = 5;   // deteksi gagal berturut-turut yang masih ditoleransi
+
+let cascade = null;     // cv.CascadeClassifier, diisi oleh muatModel()
+let roiTerakhir = null; // ROI deteksi sebelumnya (untuk penghalusan)
+let jumlahGagal = 0;    // deteksi wajah gagal berturut-turut
+
+// Canvas tersembunyi untuk mengecilkan frame sebelum deteksi wajah
+const canvasDeteksi = document.createElement('canvas');
+const ctxDeteksi = canvasDeteksi.getContext('2d', { willReadFrequently: true });
 
 // Memuat model sekali saja. Hasil berupa Promise yang disimpan, jadi
 // pemanggilan berulang (mis. tombol Model A diklik lagi setelah pindah
@@ -36,51 +46,97 @@ export function muatModel() {
 }
 
 async function buatModel() {
-  const vision = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_URL);
-  poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
-    // CPU dipilih walau GPU ~2x lebih cepat (8 vs 16 ms per frame):
-    // inisialisasi GPU membekukan halaman ~3 detik. Karena deteksi bahu
-    // hanya dijalankan beberapa kali per detik (lihat app.js), CPU cukup.
-    baseOptions: { modelAssetPath: MODEL_POSE_URL, delegate: 'CPU' },
-    runningMode: 'VIDEO', // mode untuk memproses video frame demi frame
-    numPoses: 1,          // hanya satu orang
-  });
+  await muatOpenCV(); // Haar Cascade adalah bagian dari OpenCV
+
+  const resp = await fetch(CASCADE_URL);
+  if (!resp.ok) throw new Error('Gagal memuat Haar Cascade (HTTP ' + resp.status + ')');
+  const data = new Uint8Array(await resp.arrayBuffer());
+
+  // CascadeClassifier membaca file dari sistem file virtual OpenCV.js,
+  // jadi file XML ditulis dulu ke sana (hapus dulu jika sisa percobaan gagal).
+  try { cv.FS_unlink('/' + CASCADE_FILE); } catch { /* belum ada */ }
+  cv.FS_createDataFile('/', CASCADE_FILE, data, true, false, false);
+
+  const c = new cv.CascadeClassifier();
+  if (!c.load(CASCADE_FILE)) {
+    c.delete();
+    throw new Error('File Haar Cascade tidak valid');
+  }
+  cascade = c;
+}
+
+// Mencari wajah terbesar di frame. Mengembalikan { x, y, w, h } dalam
+// piksel video asli, atau null jika tidak ada wajah.
+function deteksiWajah(video) {
+  const skala = LEBAR_DETEKSI / video.videoWidth;
+  const w = LEBAR_DETEKSI;
+  const h = Math.round(video.videoHeight * skala);
+  canvasDeteksi.width = w;
+  canvasDeteksi.height = h;
+  ctxDeteksi.drawImage(video, 0, 0, w, h);
+
+  const rgba = cv.matFromImageData(ctxDeteksi.getImageData(0, 0, w, h));
+  const gray = new cv.Mat();
+  cv.cvtColor(rgba, gray, cv.COLOR_RGBA2GRAY);
+  cv.equalizeHist(gray, gray); // Haar Cascade lebih stabil jika kontras rata
+
+  const wajah = new cv.RectVector();
+  const minUkuran = new cv.Size(Math.round(w * 0.1), Math.round(w * 0.1));
+  // parameter: gambar, hasil, scaleFactor, minNeighbors, flags, ukuran min, ukuran maks (0 = bebas)
+  cascade.detectMultiScale(gray, wajah, 1.1, 4, 0, minUkuran, new cv.Size(0, 0));
+
+  let terbesar = null;
+  for (let i = 0; i < wajah.size(); i++) {
+    const r = wajah.get(i);
+    if (!terbesar || r.width * r.height > terbesar.width * terbesar.height) terbesar = r;
+  }
+  rgba.delete();
+  gray.delete();
+  wajah.delete();
+
+  if (!terbesar) return null;
+  return {
+    x: terbesar.x / skala,
+    y: terbesar.y / skala,
+    w: terbesar.width / skala,
+    h: terbesar.height / skala,
+  };
+}
+
+// Membatasi kotak agar tidak keluar dari frame (null jika terlalu kecil)
+function batasiKeFrame(r, W, H) {
+  const x = Math.max(0, r.x);
+  const y = Math.max(0, r.y);
+  const w = Math.min(W - x, r.x + r.w - x);
+  const h = Math.min(H - y, r.y + r.h - y);
+  return w >= 8 && h >= 8 ? { x, y, w, h } : null;
 }
 
 // Menghitung ROI bahu dari satu frame video.
 // Mengembalikan { x, y, w, h } dalam piksel video, atau null jika
-// bahu tidak terdeteksi.
+// wajah (dan berarti bahu) tidak terdeteksi.
 export function deteksiROIBahu(video) {
-  if (!poseLandmarker || video.readyState < 2) return null;
-
-  const hasil = poseLandmarker.detectForVideo(video, performance.now());
-  if (!hasil.landmarks.length) {
-    roiTerakhir = null;
-    return null;
-  }
-
-  const kiri = hasil.landmarks[0][BAHU_KIRI];
-  const kanan = hasil.landmarks[0][BAHU_KANAN];
-
-  // Landmark bernilai 0..1 (relatif ukuran frame), ubah ke piksel
+  if (!cascade || video.readyState < 2) return null;
   const W = video.videoWidth;
   const H = video.videoHeight;
-  const x1 = kiri.x * W, y1 = kiri.y * H;
-  const x2 = kanan.x * W, y2 = kanan.y * H;
 
-  const lebarBahu = Math.abs(x1 - x2);
-  const tengahX = (x1 + x2) / 2;
-  const tengahY = (y1 + y2) / 2;
+  const wajah = deteksiWajah(video);
+  if (!wajah) {
+    // Haar Cascade sesekali gagal di satu frame walau orangnya diam.
+    // ROI terakhir tetap dipakai selama gagal belum MAKS_GAGAL kali berturut-turut.
+    if (++jumlahGagal > MAKS_GAGAL) roiTerakhir = null;
+    return roiTerakhir && batasiKeFrame(roiTerakhir, W, H);
+  }
+  jumlahGagal = 0;
 
-  // Kotak ROI: sedikit lebih lebar dari jarak bahu, mulai sedikit
-  // di atas garis bahu hingga ke dada bagian atas.
-  const w = lebarBahu * 1.2;
-  const h = lebarBahu * 0.6;
+  // Kotak wajah digeser ke bawah (ke bahu) dan dilebarkan, tetap
+  // berpusat di tengah wajah secara horizontal.
+  const w = wajah.w * ROI_LEBAR;
   const baru = {
-    x: tengahX - w / 2,
-    y: tengahY - lebarBahu * 0.2,
+    x: wajah.x + wajah.w / 2 - w / 2,
+    y: wajah.y + wajah.h * ROI_TURUN,
     w,
-    h,
+    h: wajah.h * ROI_TINGGI,
   };
 
   // Penghalusan (exponential moving average): 70% nilai lama + 30% baru
@@ -92,15 +148,7 @@ export function deteksiROIBahu(video) {
   }
   roiTerakhir = baru;
 
-  // Batasi agar kotak tidak keluar dari frame
-  const x = Math.max(0, baru.x);
-  const y = Math.max(0, baru.y);
-  return {
-    x,
-    y,
-    w: Math.min(W - x, baru.w),
-    h: Math.min(H - y, baru.h),
-  };
+  return batasiKeFrame(baru, W, H);
 }
 
 // Menggambar kotak ROI di canvas yang menimpa video.
@@ -240,26 +288,61 @@ function blurRingan(gray, w, h) {
 }
 
 // ------------------------------------------------------------
-// Fungsi utama: ubah satu frame video menjadi frame grayscale
-// siap analisis. Mengembalikan { data, w, h, skala } dengan
-// skala = perbandingan ukuran baru terhadap ukuran video asli
-// (dipakai untuk menyesuaikan koordinat ROI).
+// ROI yang dipraproses dikunci (tidak ikut bergeser tiap deteksi).
+// Optical flow membandingkan dua potongan gambar; jika kotaknya
+// bergeser sedikit saja, seluruh isi potongan tampak "bergerak" dan
+// gerakan palsu itu ikut masuk ke sinyal napas. Kunci baru diganti
+// jika ROI hasil deteksi sudah bergeser/berubah ukuran cukup jauh.
 // ------------------------------------------------------------
-export function praproses(video) {
-  const skala = LEBAR_TARGET / video.videoWidth;
-  const w = LEBAR_TARGET;
-  const h = Math.round(video.videoHeight * skala);
+const BATAS_GESER = 0.15;  // pergeseran pusat > 15% lebar ROI -> kunci ulang
+const BATAS_UKURAN = 0.2;  // perubahan lebar > 20% -> kunci ulang
+let roiKunci = null;       // ROI yang sedang dipraproses (piksel video asli)
 
-  // Resize: gambar video ke canvas kecil
+function perluKunciUlang(roi) {
+  const k = roiKunci;
+  const geserX = Math.abs(roi.x + roi.w / 2 - (k.x + k.w / 2));
+  const geserY = Math.abs(roi.y + roi.h / 2 - (k.y + k.h / 2));
+  return (
+    Math.max(geserX, geserY) > BATAS_GESER * k.w ||
+    Math.abs(roi.w - k.w) > BATAS_UKURAN * k.w
+  );
+}
+
+// ------------------------------------------------------------
+// Fungsi utama: ubah area ROI bahu dari satu frame video menjadi
+// gambar grayscale siap analisis. Hanya ROI yang diolah.
+// Mengembalikan { data, w, h, skala, roi, baru }:
+//  - skala : perbandingan lebar hasil (320 px) terhadap lebar ROI asli
+//  - roi   : kotak yang benar-benar dipotong (piksel video asli)
+//  - baru  : true jika ROI baru saja dikunci ulang (pelacakan dimulai ulang)
+// ------------------------------------------------------------
+export function praproses(video, roi) {
+  let baru = false;
+  if (!roiKunci || perluKunciUlang(roi)) {
+    roiKunci = {
+      x: Math.round(roi.x),
+      y: Math.round(roi.y),
+      w: Math.round(roi.w),
+      h: Math.round(roi.h),
+    };
+    baru = true;
+  }
+  const r = roiKunci;
+
+  const skala = LEBAR_TARGET / r.w;
+  const w = LEBAR_TARGET;
+  const h = Math.max(1, Math.round(r.h * skala));
+
+  // Potong ROI lalu resize: gambar area ROI video ke canvas kecil
   canvasKecil.width = w;
   canvasKecil.height = h;
-  ctxKecil.drawImage(video, 0, 0, w, h);
+  ctxKecil.drawImage(video, r.x, r.y, r.w, r.h, 0, 0, w, h);
   const rgba = ctxKecil.getImageData(0, 0, w, h).data;
 
   let gray = keGrayscale(rgba, w * h);
   gray = clahe(gray, w, h);
   gray = blurRingan(gray, w, h);
-  return { data: gray, w, h, skala };
+  return { data: gray, w, h, skala, roi: r, baru };
 }
 
 // Menampilkan frame grayscale ke sebuah canvas (untuk pengecekan visual)
@@ -349,32 +432,30 @@ function keMat(frame) {
 }
 
 // Membersihkan memori OpenCV (Mat tidak dibersihkan otomatis oleh JS)
-export function resetTracking() {
+function hapusPelacakan() {
   if (gambarSebelumnya) gambarSebelumnya.delete();
   if (titikSebelumnya) titikSebelumnya.delete();
   gambarSebelumnya = null;
   titikSebelumnya = null;
 }
 
-// ------------------------------------------------------------
-// 1. goodFeaturesToTrack: cari titik fitur HANYA di dalam ROI.
-// Caranya memakai mask: area ROI putih (255), sisanya hitam (0).
-// ------------------------------------------------------------
-function cariTitik(gambar, roi) {
-  const mask = cv.Mat.zeros(gambar.rows, gambar.cols, cv.CV_8UC1);
-  cv.rectangle(
-    mask,
-    new cv.Point(Math.round(roi.x), Math.round(roi.y)),
-    new cv.Point(Math.round(roi.x + roi.w), Math.round(roi.y + roi.h)),
-    new cv.Scalar(255),
-    -1 // -1 = isi penuh
-  );
+// Reset total: pelacakan dan kunci ROI praproses
+export function resetTracking() {
+  hapusPelacakan();
+  roiKunci = null;
+}
 
+// ------------------------------------------------------------
+// 1. goodFeaturesToTrack: cari titik fitur. Frame hasil praproses
+// sudah berupa potongan ROI, jadi seluruh gambar dipakai (tanpa mask).
+// ------------------------------------------------------------
+function cariTitik(gambar) {
   const titik = new cv.Mat();
+  const tanpaMask = new cv.Mat();
   // parameter: gambar, hasil, jumlah maks, kualitas minimum (0..1),
   // jarak minimum antar titik (px), mask, ukuran blok
-  cv.goodFeaturesToTrack(gambar, titik, MAKS_TITIK, 0.01, 5, mask, 3);
-  mask.delete();
+  cv.goodFeaturesToTrack(gambar, titik, MAKS_TITIK, 0.01, 5, tanpaMask, 3);
+  tanpaMask.delete();
   return titik;
 }
 
@@ -453,20 +534,21 @@ function saringDenganMedian(titik) {
 
 // ------------------------------------------------------------
 // Dipanggil tiap frame.
-//  - frame : hasil praproses() (grayscale 320px)
-//  - roi   : kotak ROI dalam koordinat frame yang sudah di-resize
-//            (atau null jika bahu tidak terdeteksi)
+//  - frame : hasil praproses() (potongan ROI grayscale lebar 320px),
+//            atau null jika bahu tidak terdeteksi
 // Mengembalikan { titik, medianDy }:
-//  - titik    : daftar titik VALID { x0, y0, x1, y1 }
+//  - titik    : daftar titik VALID { x0, y0, x1, y1 } (koordinat potongan ROI)
 //  - medianDy : median gerakan vertikal semua titik valid (piksel).
 //               Ini calon sinyal napas: dada naik/turun.
 // ------------------------------------------------------------
-export function lacakFrame(frame, roi) {
+export function lacakFrame(frame) {
   // Tidak ada ROI -> mulai dari awal saat bahu terdeteksi lagi
-  if (!roi) {
+  if (!frame) {
     resetTracking();
     return { titik: [], medianDy: 0 };
   }
+  // ROI baru dikunci ulang -> potongan gambar berbeda, lacak dari awal
+  if (frame.baru) hapusPelacakan();
 
   const gambar = keMat(frame);
   let titik = [];
@@ -485,7 +567,7 @@ export function lacakFrame(frame, roi) {
   // atau DETEKSI ULANG di ROI jika titik valid di bawah ambang.
   if (titikSebelumnya) titikSebelumnya.delete();
   if (titik.length < MIN_TITIK) {
-    titikSebelumnya = cariTitik(gambar, roi);
+    titikSebelumnya = cariTitik(gambar);
   } else {
     titikSebelumnya = titikKeMat(titik.map((t) => ({ x: t.x1, y: t.y1 })));
   }
@@ -499,19 +581,23 @@ export function lacakFrame(frame, roi) {
 
 // ------------------------------------------------------------
 // Menggambar titik dan arah geraknya di canvas overlay.
-// Koordinat dibagi skala agar kembali ke ukuran video asli.
+// Koordinat potongan ROI dibagi skala lalu digeser ke posisi ROI
+// agar kembali ke koordinat video asli.
 // ------------------------------------------------------------
-export function gambarTitik(ctx, titik, skala) {
+export function gambarTitik(ctx, titik, frame) {
+  const { skala, roi } = frame;
+  const keX = (x) => roi.x + x / skala;
+  const keY = (y) => roi.y + y / skala;
   ctx.fillStyle = '#ffd400';
   ctx.strokeStyle = '#ff3b3b';
   ctx.lineWidth = 2;
   for (const t of titik) {
     ctx.beginPath();
-    ctx.moveTo(t.x0 / skala, t.y0 / skala);
-    ctx.lineTo(t.x1 / skala, t.y1 / skala);
+    ctx.moveTo(keX(t.x0), keY(t.y0));
+    ctx.lineTo(keX(t.x1), keY(t.y1));
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(t.x1 / skala, t.y1 / skala, 3, 0, Math.PI * 2);
+    ctx.arc(keX(t.x1), keY(t.y1), 3, 0, Math.PI * 2);
     ctx.fill();
   }
 }
